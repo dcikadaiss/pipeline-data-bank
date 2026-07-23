@@ -1,0 +1,45 @@
+# ── Secrets et configuration locale ────────────────────────
+.env
+*.env
+!.env.example
+
+# ── Environnements Python ──────────────────────────────────
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+
+# ── Airflow (généré à l'exécution) ─────────────────────────
+airflow/logs/
+airflow/plugins/__pycache__/
+airflow.cfg
+airflow.db
+webserver_config.py
+standalone_admin_password.txt
+
+# ── JARs Spark (trop volumineux pour Git — voir README) ────
+spark/jobs/jars/*.jar
+!spark/jobs/jars/.gitkeep
+
+# ── Données volumineuses ───────────────────────────────────
+data/*.parquet
+data/*_clean.csv
+data/staging/
+*.snappy.parquet
+
+# ── Système et éditeurs ────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~
+*.swp
+.nano.swp
+*.swp
+.nano.swp
+*.swp
+.nano.swp
+*.save
