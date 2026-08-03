@@ -21,13 +21,14 @@
 8. [Stockage — MinIO (Data Lake)](#8-stockage--minio-data-lake)
 9. [Restitution — PostgreSQL (Data Warehouse)](#9-restitution--postgresql-data-warehouse)
 10. [Orchestration — Airflow](#10-orchestration--airflow)
+11. [Visualisation — Metabase](#11-visualisation--metabase)
 
 **Annexes**
-11. [Résultats et insights métier](#11-résultats-et-insights-métier)
-12. [Journal des incidents](#12-journal-des-incidents)
-13. [Aide-mémoire des commandes](#13-aide-mémoire-des-commandes)
-14. [Glossaire](#14-glossaire)
-15. [Publier le projet sur GitHub](#15-publier-le-projet-sur-github)
+12. [Résultats et insights métier](#12-résultats-et-insights-métier)
+13. [Journal des incidents](#13-journal-des-incidents)
+14. [Aide-mémoire des commandes](#14-aide-mémoire-des-commandes)
+15. [Glossaire](#15-glossaire)
+16. [Publier le projet sur GitHub](#16-publier-le-projet-sur-github)
 
 ---
 
@@ -67,6 +68,7 @@ Construire un pipeline de données bancaires reproductible de A à Z, depuis un 
 | Data Lake (objet, S3-compatible) | MinIO | latest |
 | Data Warehouse | PostgreSQL | 15 |
 | Orchestration | Apache Airflow | 2.9.0 |
+| Visualisation (BI) | Metabase | latest |
 | Conteneurisation | Docker + Docker Compose | — |
 
 ---
@@ -99,7 +101,7 @@ Construire un pipeline de données bancaires reproductible de A à Z, depuis un 
                                          └─────────────┬───────────┘
                                                        │
                                                        ▼
-                                              DBeaver / Power BI
+                                              Metabase / DBeaver
         ┌──────────────────────────────────────────────────┐
         │  AIRFLOW — orchestration et planification du DAG  │
         └──────────────────────────────────────────────────┘
@@ -192,6 +194,7 @@ docker exec airflow-scheduler airflow dags trigger pipeline_banque
 | Spark Master | `http://IP_VM:8081` | — |
 | MinIO Console | `http://IP_VM:9001` | `minioadmin` / `minioadmin123` |
 | Airflow | `http://IP_VM:8083` | `admin` / `admin123` |
+| Metabase | `http://IP_VM:3000` | compte créé au 1er lancement |
 | PostgreSQL | `IP_VM:5432` | `banque_user` / `banque_pass123` — base `banque_dw` |
 
 ---
@@ -652,7 +655,93 @@ docker exec airflow-scheduler airflow tasks logs pipeline_banque <task_id> <run_
 
 ---
 
-## 11. Résultats et insights métier
+## 11. Visualisation — Metabase
+
+Metabase est un outil de Business Intelligence connecté au Data Warehouse PostgreSQL. Il permet de construire des tableaux de bord de direction par simple clic, sans écrire de SQL.
+
+### Ajout au docker-compose
+
+Metabase stocke sa propre configuration (dashboards, utilisateurs) dans une base PostgreSQL dédiée, séparée des données bancaires :
+
+```bash
+# Créer la base de config de Metabase
+docker exec postgres psql -U banque_user -d banque_dw -c "CREATE DATABASE metabase_db;"
+```
+
+Bloc du service dans `docker-compose.yml` :
+
+```yaml
+  metabase:
+    image: metabase/metabase:latest
+    container_name: metabase
+    ports:
+      - "3000:3000"
+    environment:
+      - MB_DB_TYPE=postgres
+      - MB_DB_DBNAME=metabase_db
+      - MB_DB_PORT=5432
+      - MB_DB_USER=banque_user
+      - MB_DB_PASS=banque_pass123
+      - MB_DB_HOST=postgres          # nom du service, DNS Docker
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+```
+
+> Les variables `MB_DB_*` indiquent à Metabase où stocker sa config. `MB_DB_TYPE=postgres` évite sa base interne H2 (fragile). `MB_DB_HOST=postgres` = le nom du service Docker.
+
+### Premier démarrage
+
+```bash
+docker compose up -d metabase
+# Le premier lancement est lent (~60-90 s : Metabase crée ses tables de config)
+```
+
+Interface sur `http://IP_VM:3000`. Le **compte administrateur se crée à la première connexion** via l'assistant de bienvenue (email + mot de passe choisis par l'utilisateur) — il n'est pas défini dans le docker-compose.
+
+> Retrouver l'email du compte admin : `docker exec postgres psql -U banque_user -d metabase_db -c "SELECT email, first_name FROM core_user;"`
+
+### Connexion au Data Warehouse
+
+Dans l'assistant ou via *Admin → Bases de données → Ajouter* :
+
+| Champ | Valeur |
+|---|---|
+| Type | PostgreSQL |
+| Hôte | `postgres` (nom du service, **pas** `localhost`) |
+| Port | `5432` |
+| Base | `banque_dw` |
+| Utilisateur | `banque_user` |
+| Mot de passe | `banque_pass123` |
+
+### Concepts Metabase
+
+| Terme | Définition |
+|---|---|
+| **Question** | Une visualisation unique (un graphique, un nombre, un tableau) |
+| **Résumer** | Agrégation (Nombre de lignes, Somme, Moyenne…), équivalent du `GROUP BY` |
+| **par** | La colonne de regroupement (pour les graphiques) |
+| **Filtre** | Restriction des données (ex. `alerte_montant = true`) |
+| **Collection** | Dossier regroupant questions et dashboards |
+| **Tableau de bord** | Assemblage de plusieurs questions en une vue unique |
+
+### KPIs du tableau de bord de direction
+
+| KPI | Type | Source | Résultat |
+|---|---|---|---|
+| Nombre total de transactions | Nombre | silver_transactions_spark | 900 |
+| Montant total traité (FCFA) | Nombre | silver (somme `montant_fcfa`) | ~3,4 Md |
+| Transactions en alerte (>5M) | Nombre | silver (filtre `alerte_montant`) | 346 |
+| Chiffre d'affaires par agence | Barres | gold_activite_agence | — |
+| Répartition par type d'opération | Camembert | gold_synthese_type | DEPOT 33% · VIREMENT 30% · PAIEMENT 19% · RETRAIT 18% |
+| Top 10 comptes à surveiller | Tableau | gold_profil_client | — |
+
+Le graphique par agence fait immédiatement ressortir l'anomalie `AGENCE_INCONNUE` — un dashboard bien conçu rend les problèmes de qualité visibles en un coup d'œil.
+
+---
+
+## 12. Résultats et insights métier
 
 ### Volumétrie du pipeline
 
@@ -686,7 +775,7 @@ docker exec airflow-scheduler airflow tasks logs pipeline_banque <task_id> <run_
 
 ---
 
-## 12. Journal des incidents
+## 13. Journal des incidents
 
 > Section la plus utile en pratique : elle fait gagner un temps considérable lors d'un redéploiement ou d'une reproduction sur une autre machine.
 
@@ -785,7 +874,7 @@ Résolution : placer `cat -n` **après** le `sed`.
 
 ---
 
-## 13. Aide-mémoire des commandes
+## 14. Aide-mémoire des commandes
 
 ```bash
 # ── Infrastructure ─────────────────────────────────────────
@@ -831,7 +920,7 @@ python ~/pipeline-banque/scripts/producer.py
 
 ---
 
-## 14. Glossaire
+## 15. Glossaire
 
 | Terme | Définition |
 |---|---|
@@ -867,7 +956,7 @@ python ~/pipeline-banque/scripts/producer.py
 
 ---
 
-## 15. Publier le projet sur GitHub
+## 16. Publier le projet sur GitHub
 
 ### Fichiers de publication
 
